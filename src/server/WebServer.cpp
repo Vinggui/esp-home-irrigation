@@ -5,13 +5,17 @@
 namespace Web {
 
 namespace {
+ constexpr size_t MAX_MESSAGE_SIZE = 8192;
+ constexpr UBaseType_t EVENT_QUEUE_LENGTH = 16;
+
  uint8_t getRequestTypeByString(const char* str) {
     static const struct {
       const char* name;
       Api::RequestType type;
     } api_handlers[] = {
       { "get_all_configs", Api::RequestType::GET_ALL_CONFIGS },
-      { "set_zone_state",  Api::RequestType::SET_ZONE_STATE  }
+      { "set_zone_state",  Api::RequestType::SET_ZONE_STATE  },
+      { "set_mqtt_config", Api::RequestType::SET_MQTT_CONFIG }
     };
 
     for (auto &h : api_handlers) {
@@ -26,14 +30,13 @@ namespace {
 WebServer::WebServer(int port) : m_server(AsyncWebServer(port)), m_ws(AsyncWebSocket("/ws")) {}
 
 void WebServer::begin() {
-    // Create AsyncWebServer object on port 80
+    m_eventQueue = xQueueCreate(EVENT_QUEUE_LENGTH, sizeof(ClientEvent));
     initWebSocket();
-    
+
     if (!LittleFS.begin()) {
-      LOG_WARNING_PGM(webServerLogger, F("LittleFS mount failed, formatting..."));
-      return;
+      LOG_ERROR_PGM(webServerLogger, F("LittleFS mount failed, the web page is unavailable"));
     }
-    
+
     size_t total = LittleFS.totalBytes();
     size_t used  = LittleFS.usedBytes();
     LOG_INFO(webServerLogger, "LittleFS mounted: %u bytes total, %u bytes used", total, used);
@@ -54,65 +57,88 @@ void WebServer::initWebSocket() {
   m_server.serveStatic("/", LittleFS, "/");
 }
 
-void WebServer::notifyClients() {
-  // m_ws.textAll(String(ledState));
-}
-
 void WebServer::registerStateSnapshotCallback(StateSnapshotCallback cb, void* ctx) {
-  m_stateSnapshotCallback = cb;
-  m_stateSnapshotCtx = ctx;
+  if (m_snapshotCallbackCount < MAX_NUM_SNAPSHOT_CALLBACKS) {
+    m_snapshotCallbacks[m_snapshotCallbackCount++] = { cb, ctx };
+  }
 }
 
-void WebServer::sendStateSnapshot(AsyncWebSocketClient* client) {
-  if (!m_stateSnapshotCallback || !client) {
+void WebServer::sendStateSnapshots(uint32_t clientId) {
+  for (int i = 0; i < m_snapshotCallbackCount; ++i) {
+    JsonDocument snapshotDoc;
+    m_snapshotCallbacks[i].cb(m_snapshotCallbacks[i].ctx, snapshotDoc);
+
+    String jsonBuffer;
+    serializeJson(snapshotDoc, jsonBuffer);
+    m_ws.text(clientId, jsonBuffer);
+  }
+}
+
+void WebServer::queueEvent(uint32_t clientId, const String* message) {
+  ClientEvent event{clientId, message ? strdup(message->c_str()) : nullptr};
+  if (message && !event.message) {
+    LOG_ERROR_PGM(webServerLogger, F("Out of memory, message dropped"));
+    return;
+  }
+  if (!m_eventQueue || xQueueSend(m_eventQueue, &event, 0) != pdTRUE) {
+    LOG_ERROR_PGM(webServerLogger, F("Event queue full, message dropped"));
+    free(event.message);
+  }
+}
+
+void WebServer::receiveWebSocketData(uint32_t clientId, void *arg, uint8_t *data, size_t len) {
+  const AwsFrameInfo *info = static_cast<AwsFrameInfo*>(arg);
+  if (info->message_opcode != WS_TEXT) {
+    LOG_ERROR_PGM(webServerLogger, F("Invalid WebSocket message"));
     return;
   }
 
-  JsonDocument snapshotDoc;
-  m_stateSnapshotCallback(m_stateSnapshotCtx, snapshotDoc);
+  // Messages larger than one network packet arrive in several pieces
+  if (info->num == 0 && info->index == 0) {
+    m_partialMessages[clientId] = String();
+  }
+  auto partial = m_partialMessages.find(clientId);
+  if (partial == m_partialMessages.end()) {
+    return; // Rest of a message that was already refused
+  }
+  if (partial->second.length() + len > MAX_MESSAGE_SIZE ||
+      !partial->second.concat(reinterpret_cast<const char*>(data), len)) {
+    LOG_ERROR_PGM(webServerLogger, F("WebSocket message too large"));
+    m_partialMessages.erase(partial);
+    return;
+  }
 
-  String jsonBuffer;
-  serializeJson(snapshotDoc, jsonBuffer);
-  client->text(jsonBuffer);
+  if (info->final && info->index + len == info->len) {
+    queueEvent(clientId, &partial->second);
+    m_partialMessages.erase(partial);
+  }
 }
 
-void WebServer::handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {
-  AwsFrameInfo *info = (AwsFrameInfo*)arg;
-    LOG_DEBUG_PGM(webServerLogger, F("MSG received by the WebSocket server"));
-  if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) {
-    data[len] = 0;
-    
-    // Deserialize the JSON document
-    DeserializationError error = deserializeJson(m_jsonDoc, data);
+void WebServer::handleMessage(const char* message) {
+  DeserializationError error = deserializeJson(m_jsonDoc, message);
+  if (error) {
+    LOG_ERROR(webServerLogger, "deserializeJson() failed: %s", error.c_str());
+    return;
+  }
 
-    // Test if parsing succeeds.
-    if (error) {
-      LOG_ERROR_PGM(webServerLogger, F("deserializeJson() failed: "));
-      LOG_ERROR_PGM(webServerLogger, error.f_str());
+  // Assert the resquest has a valid command type
+  if (!m_jsonDoc["api_handler"].is<const char*>()) {
+    LOG_ERROR_PGM(webServerLogger, F("Invalid request: api_handler is not a string"));
+    return;
+  }
+  const char* command = m_jsonDoc["api_handler"];
+  uint8_t requestType = getRequestTypeByString(command);
+  if (requestType == 255) {
+    LOG_ERROR_PGM(webServerLogger, F("Invalid request: unknown api handler"));
+    return;
+  }
+
+  for (int i = 0; i < m_callbackCount; ++i) {
+    if (requestType == m_expectedRegistredCallbacks[i].type) {
+      LOG_DEBUG(webServerLogger, "Found Callback for api handler: %s", command);
+      m_expectedRegistredCallbacks[i].cb(m_jsonDoc, m_expectedRegistredCallbacks[i].ctx);
       return;
     }
-
-    // Assert the resquest has a valid command type
-    if (!m_jsonDoc["api_handler"].is<const char*>()) {
-      LOG_ERROR_PGM(webServerLogger, F("Invalid request: api_handler is not a string"));
-      return;
-    }
-    const char* command = m_jsonDoc["api_handler"];
-    uint8_t requestType = getRequestTypeByString(command);
-    if (requestType == 255) {
-      LOG_ERROR_PGM(webServerLogger, F("Invalid request: unknown api handler"));
-      return;
-    }
-
-    for (int i = 0; i < m_callbackCount; ++i) {
-      if (requestType == m_expectedRegistredCallbacks[i].type) {
-        LOG_DEBUG(webServerLogger, "Found Callback for api handler: %s", command);
-        m_expectedRegistredCallbacks[i].cb(m_jsonDoc, m_expectedRegistredCallbacks[i].ctx);
-        return;
-      }
-    }
-  } else {
-    LOG_ERROR_PGM(webServerLogger, F("Invalid WebSocket message"));
   }
 }
 
@@ -120,17 +146,17 @@ void WebServer::onEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, Aw
              void *arg, uint8_t *data, size_t len) {
   switch (type) {
     case WS_EVT_CONNECT:
-      LOG_INFO(webServerLogger, "WebSocket client #%u connected from %s\n", client->id(), client->remoteIP().toString().c_str());
-      sendStateSnapshot(client);
+      LOG_INFO(webServerLogger, "WebSocket client #%u connected from %s", client->id(), client->remoteIP().toString().c_str());
+      queueEvent(client->id(), nullptr);
       break;
     case WS_EVT_DISCONNECT:
-      LOG_INFO(webServerLogger, "WebSocket client #%u disconnected\n", client->id());
+      LOG_INFO(webServerLogger, "WebSocket client #%u disconnected", client->id());
+      m_partialMessages.erase(client->id());
       break;
     case WS_EVT_DATA:
-      handleWebSocketMessage(arg, data, len);
+      receiveWebSocketData(client->id(), arg, data, len);
       break;
-    case WS_EVT_PONG:
-    case WS_EVT_ERROR:
+    default:
       break;
   }
 }
@@ -151,7 +177,20 @@ void WebServer::broadcastMessage(const JsonDocument &message) {
 }
 
 void WebServer::update() {
-  // m_ws.cleanupClients();
+  ClientEvent event;
+  while (m_eventQueue && xQueueReceive(m_eventQueue, &event, 0) == pdTRUE) {
+    if (event.message) {
+      handleMessage(event.message);
+      free(event.message);
+    } else {
+      sendStateSnapshots(event.clientId);
+    }
+  }
+
+  if (millis() - m_lastCleanupMs >= 1000) {
+    m_lastCleanupMs = millis();
+    m_ws.cleanupClients();
+  }
 }
 
 } // namespace Web

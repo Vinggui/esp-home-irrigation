@@ -1,11 +1,21 @@
 #include <Arduino.h>
 
+#include <cmath>
+#include <time.h>
+
 #include "zone/ZoneManager.hpp"
 #include "scheduler/Scheduler.hpp"
 
 namespace Zone {
 
 namespace {
+    constexpr unsigned long USAGE_SAVE_INTERVAL_MS = 5UL * 60 * 1000;
+    // Covers a daylight saving jump and any moment the loop was busy
+    constexpr uint32_t SCHEDULE_CATCH_UP_MINUTES = 61;
+    constexpr uint32_t MAX_CLOCK_STEP_BACK_MINUTES = 120;
+
+    double roundTo(double value, double scale) { return std::round(value * scale) / scale; }
+
     // Thunk to receive web server API calls and dispatch to member function
     void zoneApiReceiverCB(const JsonDocument &request, void* ctx) {
         auto *self = static_cast<Zone::ZoneManager*>(ctx);
@@ -36,6 +46,7 @@ ZoneManager::ZoneManager(Web::WebServer& webServer, Scheduler::Scheduler& schedu
         m_zones[i].begin(i, AVAILABLE_OUTPUT_PINS[i], &m_scheduler);
         m_zones[i].setStateChangedCallback(&zoneStateChangedThunk, this);
     }
+    applyWaterCost();
 
     // Register the API callback for zone state changes
     m_webServer.registerCallback(Api::RequestType::SET_ZONE_STATE, &zoneApiReceiverCB, this);
@@ -58,13 +69,15 @@ void ZoneManager::loadDatabase() {
     }
 
     m_waterCostPerLiter = stored["water_cost_per_liter"] | m_waterCostPerLiter;
+    m_waterCostPerLiter = roundTo(m_waterCostPerLiter, 1e6);
+    applyWaterCost();
     JsonObjectConst seasonal = stored["seasonal_settings"].as<JsonObjectConst>();
     if (seasonal) {
         m_seasonalSettingsEnabled = seasonal["enabled"] | m_seasonalSettingsEnabled;
-        m_springMultiplier = seasonal["spring"]["multiplier"] | m_springMultiplier;
-        m_summerMultiplier = seasonal["summer"]["multiplier"] | m_summerMultiplier;
-        m_fallMultiplier = seasonal["fall"]["multiplier"] | m_fallMultiplier;
-        m_winterMultiplier = seasonal["winter"]["multiplier"] | m_winterMultiplier;
+        m_springMultiplier = roundTo(seasonal["spring"]["multiplier"] | m_springMultiplier, 1000.0);
+        m_summerMultiplier = roundTo(seasonal["summer"]["multiplier"] | m_summerMultiplier, 1000.0);
+        m_fallMultiplier = roundTo(seasonal["fall"]["multiplier"] | m_fallMultiplier, 1000.0);
+        m_winterMultiplier = roundTo(seasonal["winter"]["multiplier"] | m_winterMultiplier, 1000.0);
     }
 
     JsonArrayConst zones = stored["zones"].as<JsonArrayConst>();
@@ -97,6 +110,9 @@ void ZoneManager::loadDatabase() {
 void ZoneManager::saveDatabase() {
     JsonDocument snapshot;
     buildStateSnapshot(snapshot);
+    // Not needed to restore the zones, and storage is limited to 4 KB
+    snapshot.remove("api_data");
+    snapshot.remove("gate_outputs");
     if (!m_database.save(snapshot)) {
         LOG_ERROR_PGM(zoneManagerLogger, F("Failed to save configuration to EEPROM"));
     }
@@ -107,8 +123,14 @@ bool ZoneManager::registerZone(const JsonDocument &request) {
     for (uint8_t i = 0; i < MAX_NUM_ZONES; ++i) {
         if (m_currentActiveZones[i] == 0) {
             m_zones[i].cleanData();
-            m_zones[i].setOutputPin(AVAILABLE_OUTPUT_PINS[i]);
-            m_availableOutputPins[i] = AVAILABLE_OUTPUT_PINS[i];
+            // Another zone may have been moved to this slot's usual pin
+            uint8_t pin = AVAILABLE_OUTPUT_PINS[i];
+            for (uint8_t candidate : AVAILABLE_OUTPUT_PINS) {
+                if (!isPinInUse(pin)) { break; }
+                pin = candidate;
+            }
+            m_zones[i].setOutputPin(pin);
+            m_availableOutputPins[i] = pin;
             m_currentActiveZones[i] = 1; // Mark this zone as active
             LOG_INFO(zoneManagerLogger, "Zone %d registered successfully", i);
             return true;
@@ -248,7 +270,8 @@ bool ZoneManager::setWaterCostPerLiter(const JsonDocument &request) {
         return false;
     }
 
-    m_waterCostPerLiter = parsedCost;
+    m_waterCostPerLiter = roundTo(parsedCost, 1e6);
+    applyWaterCost();
     LOG_INFO(zoneManagerLogger, "Water cost updated to %.4f", m_waterCostPerLiter);
     return true;
 }
@@ -266,16 +289,16 @@ bool ZoneManager::setSeasonalSettings(const JsonDocument &request) {
     }
 
     if (settings["spring"]["multiplier"].is<double>() || settings["spring"]["multiplier"].is<int>()) {
-        m_springMultiplier = settings["spring"]["multiplier"].as<double>();
+        m_springMultiplier = roundTo(settings["spring"]["multiplier"].as<double>(), 1000.0);
     }
     if (settings["summer"]["multiplier"].is<double>() || settings["summer"]["multiplier"].is<int>()) {
-        m_summerMultiplier = settings["summer"]["multiplier"].as<double>();
+        m_summerMultiplier = roundTo(settings["summer"]["multiplier"].as<double>(), 1000.0);
     }
     if (settings["fall"]["multiplier"].is<double>() || settings["fall"]["multiplier"].is<int>()) {
-        m_fallMultiplier = settings["fall"]["multiplier"].as<double>();
+        m_fallMultiplier = roundTo(settings["fall"]["multiplier"].as<double>(), 1000.0);
     }
     if (settings["winter"]["multiplier"].is<double>() || settings["winter"]["multiplier"].is<int>()) {
-        m_winterMultiplier = settings["winter"]["multiplier"].as<double>();
+        m_winterMultiplier = roundTo(settings["winter"]["multiplier"].as<double>(), 1000.0);
     }
 
     LOG_INFO(zoneManagerLogger, "Seasonal settings updated");
@@ -390,53 +413,53 @@ void ZoneManager::zoneStateApiHandler(const JsonDocument &request) {
     bool response = false;
     if (request["command"] == "create_new_zone") {
         response = registerZone(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else if (request["command"] == "delete_zone") {
         response = deleteZone(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else if (request["command"] == "set_zone_state") {
         response = setZoneState(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else if (request["command"] == "set_zone_name") {
         response = setZoneName(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else if (request["command"] == "set_zone_output") {
         response = setZoneOutputPin(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else if (request["command"] == "set_water_cost") {
         response = setWaterCostPerLiter(request);
         if (response) {
-            m_needsBroadcastUpdate = true;
-            SendBroadcastUpdate();
+            markChanged();
         }
     } else if (request["command"] == "set_seasonal_settings") {
         response = setSeasonalSettings(request);
         if (response) {
-            m_needsBroadcastUpdate = true;
-            SendBroadcastUpdate();
+            markChanged();
         }
     } else if (request["command"] == "reset_zone_usage") {
         response = resetZoneUsage(request);
         if (response) {
-            m_needsBroadcastUpdate = true;
-            SendBroadcastUpdate();
+            markChanged();
         }
     } else if (request["command"] == "save_schedules") {
         response = saveSchedules(request);
         if (response) {
-            m_needsBroadcastUpdate = true;
-            SendBroadcastUpdate();
+            markChanged();
         }
     } else if (request["command"] == "update_zones") {
         response = updateZones(request);
-        if (response) { m_needsBroadcastUpdate = true; }
+        if (response) { markChanged(); }
     } else {
         LOG_ERROR_PGM(zoneManagerLogger, F("Unknown zone command"));
     }
 
     if (response && request["command"] != "set_zone_state" &&
         request["command"] != "update_zones") {
-        saveDatabase();
+        m_needsDatabaseSave = true;
+    }
+    if (!response) {
+        // Show the clients what is really stored, since their change was refused
+        m_needsBroadcastUpdate = true;
     }
 
     JsonDocument responseDoc;
@@ -446,7 +469,113 @@ void ZoneManager::zoneStateApiHandler(const JsonDocument &request) {
 }
 
 void ZoneManager::zoneStateChangedCallback() {
+    m_needsDatabaseSave = true; // Keeps the usage of a finished run across a restart
+    markChanged();
+}
+
+void ZoneManager::markChanged() {
     m_needsBroadcastUpdate = true;
+    ++m_revision;
+}
+
+void ZoneManager::applyWaterCost() {
+    for (ZoneHandler& zone : m_zones) {
+        zone.setWaterCostPerLiter(m_waterCostPerLiter);
+    }
+}
+
+bool ZoneManager::isPinInUse(uint8_t pin) const {
+    for (uint8_t i = 0; i < MAX_NUM_ZONES; ++i) {
+        if (isRegistered(i) && m_availableOutputPins[i] == pin) { return true; }
+    }
+    return false;
+}
+
+bool ZoneManager::isRegistered(uint8_t zoneIndex) const {
+    return zoneIndex < MAX_NUM_ZONES && m_currentActiveZones[zoneIndex] == 1;
+}
+
+bool ZoneManager::setZoneRunning(uint8_t zoneIndex, bool activate, int durationMinutes) {
+    return isRegistered(zoneIndex) && m_zones[zoneIndex].setRunning(activate, durationMinutes);
+}
+
+bool ZoneManager::setZoneDuration(uint8_t zoneIndex, int minutes) {
+    if (!isRegistered(zoneIndex) || minutes < 1 || minutes > MAX_MANUAL_MINUTES) {
+        return false;
+    }
+    m_zones[zoneIndex].setManualWateringDuration(minutes);
+    m_needsDatabaseSave = true;
+    markChanged();
+    return true;
+}
+
+bool ZoneManager::setZoneFlowRate(uint8_t zoneIndex, double flowRate) {
+    if (!isRegistered(zoneIndex) || !(flowRate > 0.0)) {
+        return false;
+    }
+    m_zones[zoneIndex].setFlowRate(flowRate);
+    m_needsDatabaseSave = true;
+    markChanged();
+    return true;
+}
+
+double ZoneManager::getSeasonalMultiplier(int month) const {
+    // Same months as the web page
+    if (!m_seasonalSettingsEnabled) { return 1.0; }
+    if (month >= 3 && month <= 5) { return m_springMultiplier; }
+    if (month >= 6 && month <= 8) { return m_summerMultiplier; }
+    if (month >= 9 && month <= 11) { return m_fallMultiplier; }
+    return m_winterMultiplier;
+}
+
+void ZoneManager::updateSchedules() {
+    const uint32_t epoch = m_scheduler.getLocalEpoch();
+    if (epoch == 0) {
+        return;
+    }
+
+    const uint32_t minute = epoch / 60;
+    if (minute == m_lastScheduleMinute) {
+        return;
+    }
+    for (ZoneHandler& zone : m_zones) {
+        zone.setCurrentDay(epoch / 86400UL);
+    }
+
+    if (minute < m_lastScheduleMinute &&
+        m_lastScheduleMinute - minute <= MAX_CLOCK_STEP_BACK_MINUTES) {
+        return; // The clock went back: these minutes were already handled
+    }
+
+    uint32_t first = minute;
+    if (m_lastScheduleMinute != 0 && minute > m_lastScheduleMinute &&
+        minute - m_lastScheduleMinute <= SCHEDULE_CATCH_UP_MINUTES) {
+        first = m_lastScheduleMinute + 1;
+    }
+    for (uint32_t current = first; current <= minute; ++current) {
+        startScheduledRuns(current);
+    }
+    m_lastScheduleMinute = minute;
+}
+
+void ZoneManager::startScheduledRuns(uint32_t localMinute) {
+    const time_t seconds = static_cast<time_t>(localMinute) * 60;
+    struct tm local;
+    gmtime_r(&seconds, &local); // the value already includes the timezone offset
+
+    for (uint8_t i = 0; i < MAX_NUM_ZONES; ++i) {
+        if (!isRegistered(i)) {
+            continue;
+        }
+        const int base = m_zones[i].getScheduledDuration(local.tm_wday, local.tm_hour * 60 + local.tm_min);
+        const int minutes = static_cast<int>(std::lround(base * getSeasonalMultiplier(local.tm_mon + 1)));
+        if (minutes <= 0 || m_zones[i].getRemainingSeconds() >= minutes * 60) {
+            continue; // Nothing due, or already running for longer
+        }
+        if (m_zones[i].setRunning(true, minutes)) {
+            LOG_INFO(zoneManagerLogger, "Schedule started zone %d for %d minutes", i, minutes);
+        }
+    }
 }
 
 void ZoneManager::buildStateSnapshot(JsonDocument &out) {
@@ -486,21 +615,24 @@ void ZoneManager::SendBroadcastUpdate() {
 }
 
 void ZoneManager::update() {
+    updateSchedules();
+
     const unsigned long nowMs = millis();
     bool anyZoneActive = false;
 
     for (uint8_t i = 0; i < MAX_NUM_ZONES; ++i) {
         if (m_currentActiveZones[i] == 1 && m_zones[i].isActive()) {
             anyZoneActive = true;
-            m_zones[i].updateUsage(nowMs, m_waterCostPerLiter);
+            m_zones[i].updateUsage(nowMs);
         }
     }
 
     digitalWrite(DEBUG_LED_PIN, anyZoneActive ? HIGH : LOW);
 
-    if (anyZoneActive && (nowMs - m_lastDatabaseSaveMs >= 86400000UL)) {
+    if (m_needsDatabaseSave || (anyZoneActive && (nowMs - m_lastDatabaseSaveMs >= USAGE_SAVE_INTERVAL_MS))) {
         saveDatabase();
         m_lastDatabaseSaveMs = nowMs;
+        m_needsDatabaseSave = false;
     }
 
     if (m_needsBroadcastUpdate || (anyZoneActive && (nowMs - m_lastBroadcastMs >= 1000))) {
@@ -508,12 +640,6 @@ void ZoneManager::update() {
         m_lastBroadcastMs = nowMs;
         m_needsBroadcastUpdate = false;
     }
-}
-
-
-void ZoneManager::test() {
-    LOG_INFO_PGM(zoneManagerLogger, F("Starting ZoneManager test..."));
-    m_zones[0].setRunning(true);
 }
 
 } // namespace Zone

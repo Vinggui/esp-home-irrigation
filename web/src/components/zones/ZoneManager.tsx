@@ -14,6 +14,33 @@ export interface GateOutput {
 export const getGateForPin = (pinNumber: number, gateOutputs: GateOutput[]): number | undefined =>
   gateOutputs.find((output) => output.pin === pinNumber)?.gate;
 
+export const MAX_SCHEDULES_PER_ZONE = 5; // same limit as the controller
+
+// Schedule ids are reassigned by the controller, so they don't count as a change
+const scheduleContent = (schedules: DailySchedule[]) =>
+  JSON.stringify(schedules.map(({ enabled, startTime, duration, days }) => [enabled, startTime, duration, [...days].sort()]));
+
+// Takes the controller's state, but keeps the fields that have unsaved edits.
+// `base` is the previous controller state, which tells an edit from old data.
+export const mergeZones = (server: Zone[], base: Zone[], current: Zone[]): Zone[] =>
+  server.flatMap((next) => {
+    const old = base.find((zone) => zone.id === next.id);
+    const mine = current.find((zone) => zone.id === next.id);
+    if (!old) return [next];
+    if (!mine) return []; // deleted here, not saved yet
+    return [{
+      ...next,
+      name: mine.name !== old.name ? mine.name : next.name,
+      flowRate: mine.flowRate !== old.flowRate ? mine.flowRate : next.flowRate,
+      manualTimer: mine.manualTimer !== old.manualTimer ? mine.manualTimer : next.manualTimer,
+      schedules:
+        scheduleContent(mine.schedules) !== scheduleContent(old.schedules) &&
+        scheduleContent(mine.schedules) !== scheduleContent(next.schedules)
+          ? mine.schedules
+          : next.schedules,
+    }];
+  });
+
 export interface Zone {
     id: number
     name: string
@@ -45,7 +72,7 @@ type ZoneContextType = {
   addScheduleToZone: (zoneId: number) => void;
   removeScheduleFromZone: (zoneId: number, scheduleId: string) => void;
   updateZoneSchedule: (zoneId: number, scheduleId: string, updates: Partial<DailySchedule>) => void;
-  saveSchedules: () => void;
+  saveSchedules: () => boolean;
   savedZones: Zone[];
   saveZonesSnapshot: (snapshot?: Zone[]) => void;
   restoreZonesToSavedSnapshot: () => void;
@@ -102,7 +129,12 @@ export const ZoneManager: React.FC<{ children: React.ReactNode }> = ({ children 
     // },
   ]);
   const [conflicts, setConflicts] = useState<string[]>([]);
-  const [savedZones, setSavedZones] = useState<Zone[]>([]);
+  const [savedZones, setSavedZonesState] = useState<Zone[]>([]);
+  const savedZonesRef = useRef<Zone[]>([]);
+  const setSavedZones = (next: Zone[]) => {
+    savedZonesRef.current = next;
+    setSavedZonesState(next);
+  };
   const [gateOutputs, setGateOutputs] = useState<GateOutput[]>([]);
 
   const cloneZones = (source: Zone[]): Zone[] =>
@@ -215,7 +247,11 @@ export const ZoneManager: React.FC<{ children: React.ReactNode }> = ({ children 
       days: [],
     }
     setZones((prev: Zone[]) =>
-      prev.map((zone) => (zone.id === zoneId ? { ...zone, schedules: [...zone.schedules, newSchedule] } : zone)),
+      prev.map((zone) => (
+        zone.id === zoneId && zone.schedules.length < MAX_SCHEDULES_PER_ZONE
+          ? { ...zone, schedules: [...zone.schedules, newSchedule] }
+          : zone
+      )),
     )
   }
 
@@ -337,7 +373,8 @@ export const ZoneManager: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       }))
 
-      setZones(parsedZones);
+      const base = savedZonesRef.current;
+      setZones((current) => mergeZones(parsedZones, base, current));
       setSavedZones(cloneZones(parsedZones));
       console.debug("Received zones update:", parsedZones);
     });
@@ -346,8 +383,10 @@ export const ZoneManager: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [subscribe, unsubscribe]);
 
+  // Returns whether the changes were sent. They stay marked as unsaved until the
+  // controller sends them back.
   const saveSchedules = () => {
-    if (conflicts.length > 0) return
+    if (conflicts.length > 0) return false
 
     const scheduleData = {
       api_handler: "set_zone_state",
@@ -373,10 +412,10 @@ export const ZoneManager: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      saveZonesSnapshot(zones);
-      sendMessage(scheduleData)
+      return sendMessage(scheduleData)
     } catch (error) {
       console.error("Failed to save schedules:", error)
+      return false
     }
   }
 

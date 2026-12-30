@@ -64,7 +64,7 @@ export default function App() {
   };
 
   const handleSaveAndLeave = () => {
-    saveSchedulesToServer();
+    if (!saveSchedulesToServer()) return;
     setScheduleDirty(false);
     window.dispatchEvent(new CustomEvent("schedule:save-request"));
     if (pendingTab) {

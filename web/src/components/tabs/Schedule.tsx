@@ -16,12 +16,13 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { getGateForPin, type Zone } from "../zones/ZoneManager";
+import { getGateForPin, MAX_SCHEDULES_PER_ZONE, type Zone } from "../zones/ZoneManager";
 import { useZones } from "../zones/ZoneManager";
 import { useSeasons } from "../seasons/SeasonManager";
 import type { DailySchedule } from "../../lib/types";
 import { useAppSettings } from "../settings/AppSettingsProvider";
 import { useScheduleDirty } from "../../App";
+import { formatLiters } from "../../lib/utils";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,6 +33,40 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
+
+const MIN_FLOW_RATE = 0.1;
+const MAX_FLOW_RATE = 50;
+
+// Keeps the text as typed, so a value such as "0.5" can be entered digit by digit
+function FlowRateInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  return (
+    <Input
+      type="number"
+      min={MIN_FLOW_RATE}
+      max={MAX_FLOW_RATE}
+      step="0.1"
+      aria-label="Flow rate"
+      value={draft ?? String(value)}
+      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+        setDraft(e.target.value);
+        const parsed = Number.parseFloat(e.target.value);
+        if (parsed >= MIN_FLOW_RATE && parsed <= MAX_FLOW_RATE) {
+          onCommit(Math.round(parsed * 100) / 100);
+        }
+      }}
+      onBlur={() => {
+        const parsed = Number.parseFloat(draft ?? "");
+        if (!Number.isNaN(parsed)) {
+          onCommit(Math.round(Math.min(MAX_FLOW_RATE, Math.max(MIN_FLOW_RATE, parsed)) * 100) / 100);
+        }
+        setDraft(null);
+      }}
+      className="w-20 border-blue-200 focus:border-blue-500"
+    />
+  );
+}
 
 export default function Schedule() {
   const [conflicts, setConflicts] = useState<string[]>([])
@@ -62,6 +97,7 @@ export default function Schedule() {
   const { seasonalSettings } = useAppSettings();
   const [hasLocalChanges, setHasLocalChanges] = useState(false);
   const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string>("");
+  const [saveFailed, setSaveFailed] = useState(false);
   const [zoneToDelete, setZoneToDelete] = useState<Zone | null>(null);
 
   const buildCurrentSnapshot = (sourceZones: Zone[] = zones) =>
@@ -102,7 +138,11 @@ export default function Schedule() {
     }
 
     try {
-      saveSchedulesToServer();
+      if (!saveSchedulesToServer()) {
+        setSaveFailed(true);
+        return;
+      }
+      setSaveFailed(false);
       const snapshot = buildCurrentSnapshot();
       setLastSavedSnapshot(snapshot);
       setHasLocalChanges(false);
@@ -315,14 +355,11 @@ export default function Schedule() {
                   if (draft !== zone.name) {
                     updateZoneName(zone.id, draft)
                   }
+                  setNameDrafts(({ [zone.id]: _, ...rest }) => rest)
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault()
-                    const draft = nameDrafts[zone.id] ?? zone.name
-                    if (draft !== zone.name) {
-                      updateZoneName(zone.id, draft)
-                    }
                     e.currentTarget.blur()
                   }
                 }}
@@ -333,6 +370,8 @@ export default function Schedule() {
             <div className="flex items-center gap-2">
               <Button
                 onClick={() => addScheduleToZone(zone.id)}
+                disabled={zone.schedules.length >= MAX_SCHEDULES_PER_ZONE}
+                title={zone.schedules.length >= MAX_SCHEDULES_PER_ZONE ? `A zone can have up to ${MAX_SCHEDULES_PER_ZONE} schedules` : undefined}
                 size="sm"
                 className="bg-blue-600 hover:bg-blue-700"
               >
@@ -374,14 +413,7 @@ export default function Schedule() {
             <div className="flex items-center gap-2">
               <Label className="text-blue-800">Flow Rate:</Label>
               <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min="1"
-                  max="50"
-                  value={zone.flowRate}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateZone(zone.id, { flowRate: Number.parseInt(e.target.value) || 1 })}
-                  className="w-20 border-blue-200 focus:border-blue-500"
-                />
+                <FlowRateInput value={zone.flowRate} onCommit={(flowRate) => updateZone(zone.id, { flowRate })} />
                 <span className="text-sm text-blue-600">L/min</span>
               </div>
             </div>
@@ -486,7 +518,7 @@ export default function Schedule() {
                       )}
                       <br />
                       <strong>Water usage:</strong>{" "}
-                      {(getAdjustedDuration(schedule.duration) * zone.flowRate).toFixed(0)}L per run
+                      {formatLiters(getAdjustedDuration(schedule.duration) * zone.flowRate)}L per run
                     </div>
                   </>
                 )}
@@ -497,6 +529,11 @@ export default function Schedule() {
       </Card>
     ))}
 
+    {saveFailed && (
+      <p role="alert" className="text-sm text-red-700">
+        Not saved: the controller is not connected. Your changes are still here, so try again in a moment.
+      </p>
+    )}
     <Button
       onClick={handleSaveSchedules}
       disabled={conflicts.length > 0 || !isDirty}

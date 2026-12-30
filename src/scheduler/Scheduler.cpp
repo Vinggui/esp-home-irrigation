@@ -1,88 +1,62 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 
 #include "scheduler/Scheduler.hpp"
 
 namespace Scheduler {
 
 
+namespace {
+constexpr unsigned long NTP_RETRY_MS = 15000;
+constexpr unsigned long NTP_CHECK_MS = 60000;
+constexpr unsigned long TIMEZONE_RETRY_MS = 5UL * 60 * 1000;
+constexpr unsigned long TIMEZONE_REFRESH_MS = 6UL * 60 * 60 * 1000; // picks up daylight saving changes
+constexpr long DEFAULT_TIMEZONE_OFFSET = -8 * 3600; // used only until a timezone is found once
+constexpr uint32_t MIN_VALID_EPOCH = 1700000000UL;
+constexpr uint32_t MAX_VALID_EPOCH = 2080000000UL;
+constexpr const char* PREFS_NAMESPACE = "clock";
+constexpr const char* PREFS_OFFSET_KEY = "tz_offset";
+}
+
 Scheduler::Scheduler() :
-    m_ntpUDP(WiFiUDP()),
-    m_timeClient(NTPClient(m_ntpUDP, m_ntpServer, m_timeOffsetSeconds, m_updatePeriod))
+    m_timeClient(m_ntpUDP, m_ntpServer, m_timeOffsetSeconds, m_updatePeriod)
     {}
 
-String Scheduler::retrieveExternalIP(WiFiClient& wifiClient) {
+bool Scheduler::retrieveTimezoneOffset(long& offsetSeconds) {
+    WiFiClient wifiClient;
     HTTPClient http;
-    const char * getIpURL = "http://api.ipify.org";
+    http.setConnectTimeout(3000);
+    http.setTimeout(3000);
+    // Without an address in the URL the service locates the caller.
     // Note: Most free APIs have usage limits, check their terms.
-    http.begin(wifiClient, getIpURL); 
-    int httpCode = http.GET();
-    
-    if (httpCode <= 0) {
-        LOG_ERROR(schedulerLogger, "Failed to retrieve external IP, HTTP code: %d", httpCode);
+    http.begin(wifiClient, "http://ip-api.com/json/?fields=status,message,timezone,offset");
+    const int httpCode = http.GET();
+    if (httpCode != HTTP_CODE_OK) {
+        LOG_ERROR(schedulerLogger, "Failed to retrieve timezone, HTTP code: %d", httpCode);
+        http.end();
+        return false;
     }
-    
-    String payload = http.getString();
-    http.end();
-    return payload;
-}
 
-String Scheduler::retrieveTimezoneOffset(WiFiClient& wifiClient, String ipAddress) {
-    HTTPClient http;
-    String getIpURL = "http://ip-api.com/json/" + ipAddress + "?fields=status,message,timezone,offset";
-    // Note: Most free APIs have usage limits, check their terms.
-    http.begin(wifiClient, getIpURL); 
-    int httpCode = http.GET();
-    
-    if (httpCode <= 0) {
-        LOG_ERROR(schedulerLogger, "Failed to retrieve geo location for IP:%s, HTTP code: %d", ipAddress.c_str(), httpCode);
-    }
-    
     String payload = http.getString();
-    LOG_DEBUG(schedulerLogger, "Geo location response: %s", payload.c_str());
     http.end();
-    
+
     JsonDocument doc;
-    // Deserialize the JSON document
     DeserializationError error = deserializeJson(doc, payload);
-    
-    // Test if parsing succeeds.
     if (error) {
-        LOG_ERROR_PGM(schedulerLogger, F("deserializeJson() retrieving timezone: "));
-        LOG_ERROR_PGM(schedulerLogger, error.f_str());
-        return "";
+        LOG_ERROR(schedulerLogger, "Invalid timezone response: %s", error.c_str());
+        return false;
+    }
+    if (doc["status"] != "success" || !doc["offset"].is<long>()) {
+        LOG_ERROR(schedulerLogger, "Geo location API error: %s", doc["message"] | "unknown");
+        return false;
     }
 
-    if (String(doc["status"]) != "success") {
-        LOG_ERROR(schedulerLogger, "Geo location API error: %s", String(doc["message"]).c_str());
-        return "";
-    }
-    
-    LOG_INFO(schedulerLogger, "Timezone retrieved as: %s", doc["timezone"].as<const char*>());
-    return doc["offset"]; // Extract the time zone string
+    offsetSeconds = doc["offset"].as<long>();
+    LOG_INFO(schedulerLogger, "Timezone retrieved as: %s", doc["timezone"] | "unknown");
+    return true;
 }
-
-void Scheduler::setCurrentLocalTimeByIP(WiFiClient& wifiClient) {
-    String ipAddress = retrieveExternalIP(wifiClient);
-    if (ipAddress.length() == 0) {
-        LOG_ERROR_PGM(schedulerLogger, F("Could not retrieve external IP address"));
-        return;
-    }
-
-    // Make request to a geolocation API (e.g., ip-api.com)
-    String timezoneOffset = retrieveTimezoneOffset(wifiClient, ipAddress);
-
-    if (timezoneOffset.length() > 0) {
-        m_timeClient.setTimeOffset(timezoneOffset.toInt());
-        LOG_INFO(schedulerLogger, "Timezone offset set to: %s", timezoneOffset.c_str());
-    } else {
-        // Fallback to a default
-        m_timeClient.setTimeOffset(-8 * 3600); // UTC-8 as default
-        LOG_INFO_PGM(schedulerLogger, F("Could not find timezone in response. Using UTC-8 as default."));
-    }
-}
-
 
 int Scheduler::setTimer(int seconds, TimerCallback callback, void* callerCtx) {
     if (seconds <= 0 || callback == nullptr) {
@@ -96,7 +70,8 @@ int Scheduler::setTimer(int seconds, TimerCallback callback, void* callerCtx) {
             m_timers[i].durationSeconds = seconds;
             m_timers[i].ctx = callerCtx;
             m_timers[i].callback = callback;
-            m_timers[i].endTime = millis() + seconds * 1000;
+            m_timers[i].startMs = millis();
+            m_timers[i].durationMs = static_cast<uint32_t>(seconds) * 1000UL;
             m_timers[i].active = true;
             LOG_INFO(schedulerLogger, "Timer set for %d seconds", seconds);
             return i; // Return timer ID
@@ -108,12 +83,13 @@ int Scheduler::setTimer(int seconds, TimerCallback callback, void* callerCtx) {
 
 int Scheduler::getRemainingTime(int timerId) const {
     if (timerId < 0 || timerId >= MAX_TIMERS) return -1;
-    if (!m_timers[timerId].active) return 0;
-    unsigned long currentTime = millis();
-    if (currentTime >= m_timers[timerId].endTime) {
+    const TimerTask& timer = m_timers[timerId];
+    if (!timer.active) return 0;
+    const uint32_t elapsedMs = millis() - timer.startMs;
+    if (elapsedMs >= timer.durationMs) {
         return 0;
     }
-    return (m_timers[timerId].endTime - currentTime) / 1000; // Return in seconds
+    return (timer.durationMs - elapsedMs) / 1000; // Return in seconds
 }
 
 bool Scheduler::cancelTimer(int timerId) {
@@ -124,32 +100,87 @@ bool Scheduler::cancelTimer(int timerId) {
     return true;
 }
 
+bool Scheduler::hasActiveTimer() const {
+    for (const TimerTask& timer : m_timers) {
+        if (timer.active) return true;
+    }
+    return false;
+}
+
 void Scheduler::checkTimers() {
-    unsigned long currentTime = millis();
     for (int i = 0; i < MAX_TIMERS; ++i) {
-        // LOG_INFO(schedulerLogger, "Timer %d check", i);
-        if (m_timers[i].active && currentTime >= m_timers[i].endTime) {
+        // Comparing elapsed time keeps this correct when millis() wraps around
+        const uint32_t elapsedMs = millis() - m_timers[i].startMs;
+        if (m_timers[i].active && elapsedMs >= m_timers[i].durationMs) {
             m_timers[i].active = false; // Deactivate timer
             if (m_timers[i].callback) m_timers[i].callback(i, m_timers[i].ctx); // Call the callback
         }
     }
 }
 
-void Scheduler::begin(WiFiClient& wifiClient) {
-    // Initialize NTP client
-    m_timeClient.begin();
+void Scheduler::begin() {
+    Preferences prefs;
+    long offset = DEFAULT_TIMEZONE_OFFSET;
+    if (prefs.begin(PREFS_NAMESPACE, true)) {
+        m_hasStoredTimezone = prefs.isKey(PREFS_OFFSET_KEY);
+        offset = prefs.getLong(PREFS_OFFSET_KEY, DEFAULT_TIMEZONE_OFFSET);
+        prefs.end();
+    }
+    m_timeClient.setTimeOffset(offset);
     m_lastUpdate = millis();
-    setCurrentLocalTimeByIP(wifiClient);
+}
+
+uint32_t Scheduler::getLocalEpoch() const {
+    if (!m_timeClient.isTimeSet() || !(m_hasStoredTimezone || m_timezoneAttempted)) {
+        return 0;
+    }
+    const uint32_t epoch = m_timeClient.getEpochTime();
+    return (epoch >= MIN_VALID_EPOCH && epoch <= MAX_VALID_EPOCH) ? epoch : 0;
+}
+
+void Scheduler::updateClock(unsigned long nowMs) {
+    if (WiFi.status() != WL_CONNECTED) {
+        return;
+    }
+
+    // Both lookups block for up to a few seconds, so they are spaced out
+    const unsigned long ntpInterval = m_timeClient.isTimeSet() ? NTP_CHECK_MS : NTP_RETRY_MS;
+    if (!m_ntpAttempted || nowMs - m_lastNtpAttemptMs >= ntpInterval) {
+        m_ntpAttempted = true;
+        m_lastNtpAttemptMs = nowMs;
+        m_timeClient.update();
+    }
+
+    const unsigned long timezoneInterval = m_timezoneFetched ? TIMEZONE_REFRESH_MS : TIMEZONE_RETRY_MS;
+    if ((!m_timezoneAttempted || nowMs - m_lastTimezoneAttemptMs >= timezoneInterval) && !hasActiveTimer()) {
+        long offset = 0;
+        const bool found = retrieveTimezoneOffset(offset);
+        m_timezoneAttempted = true;
+        m_lastTimezoneAttemptMs = nowMs;
+        m_timezoneFetched = found;
+        if (found) {
+            m_timeClient.setTimeOffset(offset);
+            Preferences prefs;
+            if (prefs.begin(PREFS_NAMESPACE, false)) {
+                if (!m_hasStoredTimezone || prefs.getLong(PREFS_OFFSET_KEY, 0) != offset) {
+                    prefs.putLong(PREFS_OFFSET_KEY, offset);
+                }
+                prefs.end();
+                m_hasStoredTimezone = true;
+            }
+            LOG_INFO(schedulerLogger, "Timezone offset set to: %ld", offset);
+        } else if (!m_hasStoredTimezone) {
+            LOG_WARNING_PGM(schedulerLogger, F("Timezone unknown. Using UTC-8 as default."));
+        }
+    }
 }
 
 void Scheduler::update() {
-    // Update NTP client every second
     if (millis() - m_lastUpdate >= 1000) {
         m_lastUpdate = millis();
-        m_timeClient.update();
-        
-        // Check timers
+        // Timers go first so a slow network lookup can't delay closing a valve
         checkTimers();
+        updateClock(m_lastUpdate);
     }
 }
 

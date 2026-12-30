@@ -12,6 +12,7 @@ import {
 import type { Zone } from "../zones/ZoneManager";
 import { useZones } from "../zones/ZoneManager";
 import { useSeasons } from "../seasons/SeasonManager";
+import { formatLiters } from "../../lib/utils";
 import { useAppSettings } from "../settings/AppSettingsProvider";
 
 export default function Usage() {
@@ -32,7 +33,7 @@ const { seasonalSettings, waterCostPerLiter, setWaterCostPerLiter } = useAppSett
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="text-center">
             <div className="text-2xl font-bold text-blue-600">
-                {zones.reduce((sum: number, zone: Zone) => sum + zone.stats.totalVolume, 0).toFixed(0)}L
+                {formatLiters(zones.reduce((sum: number, zone: Zone) => sum + zone.stats.totalVolume, 0))}L
             </div>
             <div className="text-sm text-blue-800">Total Volume</div>
             </div>
@@ -84,7 +85,7 @@ const { seasonalSettings, waterCostPerLiter, setWaterCostPerLiter } = useAppSett
             </div>
             <div className="space-y-1">
                 <div className="text-sm text-blue-800">Total Volume</div>
-                <div className="font-semibold text-blue-600">{zone.stats.totalVolume.toFixed(0)}L</div>
+                <div className="font-semibold text-blue-600">{formatLiters(zone.stats.totalVolume)}L</div>
             </div>
             <div className="space-y-1">
                 <div className="text-sm text-blue-800">Total Cost</div>
@@ -111,14 +112,14 @@ const { seasonalSettings, waterCostPerLiter, setWaterCostPerLiter } = useAppSett
                         {schedule.days.join(", ")}
                         <br />
                         <span className="text-blue-600">
-                        Base water usage: {(schedule.duration * zone.flowRate).toFixed(0)}L per run
+                        Base water usage: {formatLiters(schedule.duration * zone.flowRate)}L per run
                         </span>
                         {seasonalSettings.enabled && (
                         <>
                             <br />
                             <span className="text-green-600">
                             Adjusted ({getSeasonName(currentSeason)}):{" "}
-                            {(getAdjustedDuration(schedule.duration) * zone.flowRate).toFixed(0)}L per run
+                            {formatLiters(getAdjustedDuration(schedule.duration) * zone.flowRate)}L per run
                             </span>
                         </>
                         )}

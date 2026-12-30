@@ -32,11 +32,24 @@ public:
     void buildStateSnapshot(JsonDocument &out);
     void update();
 
-    void test();
+    // Used by MQTT. Call these from the main loop only.
+    bool isRegistered(uint8_t zoneIndex) const;
+    const ZoneHandler& getZone(uint8_t zoneIndex) const { return m_zones[zoneIndex]; }
+    bool setZoneRunning(uint8_t zoneIndex, bool activate, int durationMinutes = 0);
+    bool setZoneDuration(uint8_t zoneIndex, int minutes);
+    bool setZoneFlowRate(uint8_t zoneIndex, double flowRate);
+    // Changes every time something visible to clients changes, except running usage
+    uint32_t getRevision() const { return m_revision; }
 
 private:
     
     void SendBroadcastUpdate();
+    void markChanged();
+    void updateSchedules();
+    void startScheduledRuns(uint32_t localMinute);
+    double getSeasonalMultiplier(int month) const;
+    void applyWaterCost();
+    bool isPinInUse(uint8_t pin) const;
     void saveDatabase();
     void loadDatabase();
 
@@ -54,6 +67,9 @@ private:
     double m_fallMultiplier{0.8};
     double m_winterMultiplier{0.4};
     bool m_needsBroadcastUpdate;
+    bool m_needsDatabaseSave{false};
+    uint32_t m_revision{1};
+    uint32_t m_lastScheduleMinute{0};
     unsigned long m_lastDatabaseSaveMs{0};
 };
 

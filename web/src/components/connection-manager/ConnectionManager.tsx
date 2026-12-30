@@ -3,7 +3,7 @@ type MessageCallback = (message: JSON) => void;
 type ApiSubscriptHandler = {type: string, cb: MessageCallback};
 
 type WebSocketContextType = {
-  sendMessage: (msg: object) => void;
+  sendMessage: (msg: object) => boolean;
   subscribe: (type: string, cb: MessageCallback) => ApiSubscriptHandler;
   unsubscribe: (type: string, cb: MessageCallback) => void;
   connected: boolean;
@@ -49,8 +49,9 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
   const connectWS = () => {
     if (socket.current && socket.current.readyState === WebSocket.OPEN) { return; }
 
-    // Use VITE_WS_URL if set, otherwise default to current host
-    const url = import.meta.env.VITE_WS_URL ?? window.location.hostname;
+    // The controller serves this page itself, so its address is the page's address.
+    // VITE_WS_URL is only for the dev server; in a build it would fix one IP forever.
+    const url = (import.meta.env.DEV && import.meta.env.VITE_WS_URL) || window.location.hostname;
     console.log("Checking connection to ESP32 at ", url);
     socket.current = new WebSocket(`ws://${url}/ws`);
     if (!socket.current) {
@@ -71,11 +72,6 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   };
 
-  const requestSystemData = () => {
-    sendMessage({ api_handler: "get_system_data" });
-    console.debug("Requesting system data...");
-  }
-
   // Handles received messages
   const handleWSMessages = async (event: MessageEvent) => {
     setLastSync(new Date());
@@ -83,7 +79,10 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const apiResponse = data.api_response;
     if (apiResponse) {
-      console.debug("Received API response:", data);
+      if (data.status === false) {
+        console.error(`The controller refused "${apiResponse}"`);
+      }
+      callbacks.current.get(`response:${apiResponse}`)?.forEach((cb: MessageCallback) => cb(data));
       return;
     }
 
@@ -106,7 +105,6 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
   // Connect on mount
   useEffect(() => {
     connectWS();
-    requestSystemData();
     
     return () => {
       socket.current?.close();
@@ -117,8 +115,9 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
   const sendMessage = useCallback((msg: object) => {
     if (socket.current?.readyState === WebSocket.OPEN) {
       socket.current.send(JSON.stringify(msg))
-      console.debug("Sent message:", msg);
+      return true;
     }
+    return false;
   }, [connected]);
 
   return (

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Zone } from "../zones/ZoneManager";
 import { useZones } from "../zones/ZoneManager";
+import { formatLiters } from "../../lib/utils";
 import { useAppSettings } from "../settings/AppSettingsProvider";
 
 export default function ManualActivation() {
@@ -102,7 +103,7 @@ export default function ManualActivation() {
               )}
 
               <div className="text-sm text-blue-600 bg-blue-50 p-2 rounded">
-                Water usage: {(zone.manualTimer * zone.flowRate).toFixed(0)}L • Cost: $
+                Water usage: {formatLiters(zone.manualTimer * zone.flowRate)}L • Cost: $
                 {(zone.manualTimer * zone.flowRate * waterCostPerLiter).toFixed(2)}
               </div>
           </CardContent>

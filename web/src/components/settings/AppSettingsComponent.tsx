@@ -9,6 +9,7 @@ import { Badge } from "../ui/badge";
 import { useWebSocket } from "../connection-manager/ConnectionManager";
 import { useAppSettings } from "../settings/AppSettingsProvider";
 import { useSeasons } from "../seasons/SeasonManager";
+import MqttSettings from "./MqttSettings";
 import type { SeasonalSettings } from "../../lib/types";
 import {
   Settings,
@@ -37,7 +38,12 @@ export default function AppSettingsComponent() {
             fall: String(seasonalSettings.fall.multiplier),
             winter: String(seasonalSettings.winter.multiplier),
         });
-    }, [seasonalSettings]);
+    }, [ // Values, not the object: every update brings a new object, which would wipe typing
+        seasonalSettings.spring.multiplier,
+        seasonalSettings.summer.multiplier,
+        seasonalSettings.fall.multiplier,
+        seasonalSettings.winter.multiplier,
+    ]);
 
     const commitWaterCost = () => {
         const nextValue = Number.parseFloat(waterCostDraft) || 0;
@@ -130,6 +136,8 @@ export default function AppSettingsComponent() {
                         </CardContent>
                     </Card>
                     
+                    <MqttSettings />
+
                     {/* Seasonal Adjustment Settings */}
                     <Card className="border-blue-200">
                         <CardHeader>
