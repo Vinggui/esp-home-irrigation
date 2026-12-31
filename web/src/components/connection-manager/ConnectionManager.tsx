@@ -49,11 +49,14 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
   const connectWS = () => {
     if (socket.current && socket.current.readyState === WebSocket.OPEN) { return; }
 
-    // The controller serves this page itself, so its address is the page's address.
-    // VITE_WS_URL is only for the dev server; in a build it would fix one IP forever.
-    const url = (import.meta.env.DEV && import.meta.env.VITE_WS_URL) || window.location.hostname;
-    console.log("Checking connection to ESP32 at ", url);
-    socket.current = new WebSocket(`ws://${url}/ws`);
+    // The socket is next to this page, also when another system relays the page
+    // under its own address. VITE_WS_URL is only for the dev server; in a build it
+    // would fix one IP forever.
+    const devHost = import.meta.env.DEV && import.meta.env.VITE_WS_URL;
+    const url = devHost ? new URL(`ws://${devHost}/ws`) : new URL("ws", window.location.href);
+    url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
+    console.log("Checking connection to ESP32 at ", url.href);
+    socket.current = new WebSocket(url);
     if (!socket.current) {
       console.error("Failed to create WebSocket connection");
       setTimeout(connectWS, 2000);

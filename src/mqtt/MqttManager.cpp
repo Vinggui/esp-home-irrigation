@@ -28,6 +28,8 @@ void statusSnapshotThunk(void* ctx, JsonDocument& out) {
 }
 
 double round2(double value) { return std::round(value * 100.0) / 100.0; }
+// Sent on every connection to the broker, so it follows a change of address
+String homePageUrl() { return "http://" + WiFi.localIP().toString() + "/"; }
 } // namespace
 
 MqttManager::MqttManager(Web::WebServer& webServer, Zone::ZoneManager& zoneManager) :
@@ -334,6 +336,7 @@ void MqttManager::publishInfo() {
     doc["id"] = m_deviceId;
     doc["firmware"] = FIRMWARE_VERSION;
     doc["ip"] = WiFi.localIP().toString();
+    doc["url"] = homePageUrl();
     JsonArray zones = doc["zones"].to<JsonArray>();
     for (uint8_t i = 0; i < MAX_NUM_ZONES; ++i) {
         if (m_zoneManager.isRegistered(i)) {
@@ -369,7 +372,7 @@ void MqttManager::publishDiscovery() {
     device["name"] = "Irrigation";
     device["mdl"] = "ESP32 irrigation controller";
     device["sw"] = FIRMWARE_VERSION;
-    device["cu"] = "http://" + WiFi.localIP().toString() + "/";
+    device["configuration_url"] = homePageUrl(); // Full name, so systems without abbreviations can read it
     doc["o"]["name"] = "esp-home-irrigation";
     doc["avty_t"] = m_baseTopic + "/availability";
     JsonObject components = doc["cmps"].to<JsonObject>();

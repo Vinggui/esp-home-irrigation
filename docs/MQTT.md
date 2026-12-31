@@ -9,7 +9,7 @@ MQTT is off by default. Turn it on under **Settings > MQTT** in the controller's
 | Topic | Direction | Content |
 | --- | --- | --- |
 | `irrigation/<id>/availability` | out, retained | `online` or `offline` |
-| `irrigation/<id>/info` | out, retained | JSON: `id`, `firmware`, `ip`, and `zones` with `number` and `name` |
+| `irrigation/<id>/info` | out, retained | JSON: `id`, `firmware`, `ip`, `url` of the web page, and `zones` with `number` and `name` |
 | `irrigation/<id>/zone/<n>/state` | out, retained | JSON, see below. Empty when the zone is deleted. |
 | `irrigation/<id>/zone/<n>/set` | in | `ON`, `OFF`, or JSON, see below |
 | `irrigation/<id>/zone/<n>/duration/set` | in | Default run time in whole minutes, 1 to 240 |
@@ -38,6 +38,8 @@ It is published after every change, and every 10 seconds while the zone is runni
 ## Home Assistant
 
 With Home Assistant's MQTT integration on the same broker, the controller appears by itself as a device named **Irrigation**. Each zone has a switch, water used, time left, run time and flow rate.
+
+The discovery message, on `homeassistant/device/irrigation_<id>/config`, gives the controller's web page as `configuration_url` under `dev`. Home Assistant shows it as the **Visit** link on the device page. The address is sent again on every connection to the broker, so it follows a change of IP address.
 
 ## Other systems
 
