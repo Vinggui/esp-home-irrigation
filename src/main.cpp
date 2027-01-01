@@ -1,6 +1,7 @@
 #include <functional>
 
 #include <Arduino.h>
+#include <ESPmDNS.h>
 #include <WiFi.h>
 
 #include "logger/Logger.hpp"
@@ -25,6 +26,22 @@ namespace {
 constexpr unsigned long WIFI_RETRY_MS = 30000;
 unsigned long lastWifiAttemptMs = 0;
 bool wifiWasConnected = false;
+bool networkNameStarted = false;
+
+// Answers for irrigation.local, so the page can be opened without knowing the IP
+// address. Once started it follows reconnections and address changes by itself.
+void startNetworkName() {
+  if (networkNameStarted) {
+    return;
+  }
+  networkNameStarted = MDNS.begin(NETWORK_NAME);
+  if (!networkNameStarted) {
+    LOG_ERROR_PGM(mainLogger, F("Failed to announce the network name"));
+    return;
+  }
+  MDNS.addService("http", "tcp", 80);
+  LOG_INFO(mainLogger, "Web page available at http://%s.local/", NETWORK_NAME);
+}
 
 void updateWifi() {
   const unsigned long nowMs = millis();
@@ -32,6 +49,7 @@ void updateWifi() {
 
   if (connected && !wifiWasConnected) {
     LOG_INFO(mainLogger, "WiFi connected, IP address: %s", WiFi.localIP().toString().c_str());
+    startNetworkName();
   } else if (!connected) {
     // Blink the status LED while offline
     digitalWrite(DEBUG_LED_PIN, (nowMs / 100) % 2 ? HIGH : LOW);
@@ -56,6 +74,7 @@ void setup() {
     // Zones must work without a network, so nothing here waits for WiFi
     zoneManager.begin();
 
+    WiFi.setHostname(NETWORK_NAME); // name shown by the router, must come before mode()
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(ssid, password);

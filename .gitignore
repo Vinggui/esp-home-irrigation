@@ -3,9 +3,14 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+*.tsbuildinfo
 
 # Folders
 NTPClient
 
 # secret files
 src/secrets.hpp
+.env*
+
+# flash backups, they hold the Wi-Fi and MQTT passwords
+*.bin

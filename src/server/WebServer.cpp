@@ -8,6 +8,21 @@ namespace {
  constexpr size_t MAX_MESSAGE_SIZE = 8192;
  constexpr UBaseType_t EVENT_QUEUE_LENGTH = 16;
 
+ // A browser lets any website open a socket to a device on the local network, and
+ // names the website in Origin. Only the controller's own page may send commands.
+ // Programs and relays that send no Origin are accepted.
+ bool isSameOrigin(AsyncWebServerRequest* request) {
+    if (!request->hasHeader("Origin")) {
+      return true;
+    }
+    String origin = request->header("Origin");
+    const int schemeEnd = origin.indexOf("://");
+    if (schemeEnd >= 0) {
+      origin.remove(0, schemeEnd + 3);
+    }
+    return origin.equalsIgnoreCase(request->host());
+ }
+
  uint8_t getRequestTypeByString(const char* str) {
     static const struct {
       const char* name;
@@ -49,6 +64,7 @@ void WebServer::initWebSocket() {
     this->onEvent(server, client, type, arg, data, len);
   };
   m_ws.onEvent(callback);
+  m_ws.handleHandshake(isSameOrigin);
   m_server.addHandler(&m_ws);// Serve the index.html file from the root
   m_server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
     request->send(LittleFS, "/index.html", "text/html");

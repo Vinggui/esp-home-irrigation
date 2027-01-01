@@ -26,6 +26,7 @@ import StatusBar from "./components/status-bar/StatusBar";
 import ManualActivation from "./components/tabs/ManualActivation";
 import Schedule from "./components/tabs/Schedule";
 import Usage from "./components/tabs/Usage";
+import DemoBanner from "./demo/DemoBanner";
 import { useZones } from "./components/zones/ZoneManager";
 
 type ScheduleDirtyContextType = {
@@ -92,6 +93,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-white p-4">
+      {import.meta.env.MODE === "demo" && <DemoBanner />}
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Header */}
         <div className="text-center space-y-2">

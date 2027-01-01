@@ -287,7 +287,7 @@ export default function Schedule() {
     {/* Zone Management */}
     <Card className="border-blue-200">
       <CardHeader>
-        <CardTitle className="text-blue-900 flex items-center justify-between">
+        <CardTitle className="text-blue-900 flex flex-wrap items-center justify-between gap-2">
           <span className="flex items-center gap-2">
             <Settings className="h-5 w-5" />
             Zone Management
@@ -342,8 +342,8 @@ export default function Schedule() {
     {zones.map((zone: Zone) => (
       <Card key={zone.id} className="border-blue-200">
         <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3 flex-1 basis-40">
               <Droplets className="h-5 w-5 text-blue-600" />
               <Input
                 value={nameDrafts[zone.id] ?? zone.name}

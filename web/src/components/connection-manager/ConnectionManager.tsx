@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
+import { DemoSocket } from "../../demo/DemoSocket";
+
 type MessageCallback = (message: JSON) => void;
 type ApiSubscriptHandler = {type: string, cb: MessageCallback};
 
@@ -19,7 +21,7 @@ export const useWebSocket = () => {
 }
 
 export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const socket = useRef<WebSocket | null>(null);
+  const socket = useRef<WebSocket | DemoSocket | null>(null);
   const [connected, setConnected] = useState<boolean>(false);
   const [lastSync, setLastSync] = useState<Date>(new Date());
   const callbacks = useRef<Map<string, Set<MessageCallback>>>(new Map());
@@ -50,13 +52,11 @@ export const ConnectionManager: React.FC<{ children: React.ReactNode }> = ({ chi
     if (socket.current && socket.current.readyState === WebSocket.OPEN) { return; }
 
     // The socket is next to this page, also when another system relays the page
-    // under its own address. VITE_WS_URL is only for the dev server; in a build it
-    // would fix one IP forever.
-    const devHost = import.meta.env.DEV && import.meta.env.VITE_WS_URL;
-    const url = devHost ? new URL(`ws://${devHost}/ws`) : new URL("ws", window.location.href);
-    url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
+    // under its own address. The dev server passes it on to the controller.
+    const url = new URL("ws", window.location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     console.log("Checking connection to ESP32 at ", url.href);
-    socket.current = new WebSocket(url);
+    socket.current = import.meta.env.MODE === "demo" ? new DemoSocket() : new WebSocket(url);
     if (!socket.current) {
       console.error("Failed to create WebSocket connection");
       setTimeout(connectWS, 2000);

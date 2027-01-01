@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 irrigation controller</title>
+<meta name="description" content="An ESP32 irrigation controller with its own web page, schedules, usage tracking, and MQTT for Home Assistant and IAut.">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#10201a);--ink:light-dark(#12261e,#eaf3ec);--soft:light-dark(#40564c,#b0c4b8);--line:light-dark(#cfdcd3,#31473d);
+--sky:light-dark(#bfe6f7,#12304a);--sky2:light-dark(#eaf7e4,#2b5668);--sun:light-dark(#ffd23f,#f3ecd0);
+--leaf:light-dark(#2f9e44,#3b9d4c);--leaf2:light-dark(#1f7a35,#27743a);--soil:light-dark(#6b4028,#4b2e1f);--water:light-dark(#1273de,#6cc0ff);
+--deep:#14532d;--link:light-dark(#14632f,#8fdca0)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Avenir Next",Avenir,"Segoe UI",Roboto,Ubuntu,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(36px,5vw,72px) max(5vw,16px)}
+.in{max-width:1180px;margin:auto}
+h1,h2,h3{line-height:1.1;margin:0;letter-spacing:-.015em}
+h1{font-size:clamp(34px,5vw,52px);max-width:17ch}h2{font-size:clamp(28px,3.4vw,38px);margin-bottom:20px}h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 14px;max-width:66ch}a{color:var(--link)}
+code{font:.9em ui-monospace,"Cascadia Mono",Consolas,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:light-dark(#eef4ef,#1a2e26);padding:16px;border-radius:8px;margin:0 0 14px;line-height:1.6}pre code{overflow-wrap:normal}
+:focus-visible{outline:3px solid var(--water);outline-offset:3px}
+
+.hero{background:linear-gradient(var(--sky),var(--sky2));padding-bottom:0;position:relative}
+.top{display:grid;grid-template-columns:1.2fr 1fr;gap:24px 48px;align-items:end;padding-bottom:36px}
+.top p{font-size:19px}
+.acts{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:8px;font-weight:700;text-decoration:none;background:var(--deep);color:#fff}
+.btn:hover{background:#0d3b20}.btn.alt{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px currentColor}
+.beds{margin-inline:calc(-1*max(5vw,16px));display:grid;grid-template-columns:repeat(4,1fr)}
+.bed{all:unset;cursor:pointer;display:block;text-align:center}
+.bed svg{display:block;width:100%;height:auto;margin-bottom:-1px}
+.bed:focus-visible{outline:3px solid var(--water);outline-offset:-4px}
+.bed span{display:block;background:var(--soil);color:#fff;padding:14px 8px 20px;line-height:1.35}
+.bed b{display:block}.bed i{display:inline-block;margin-top:8px;font-style:normal;font-weight:700;padding:5px 14px;border-radius:99px;background:#fff;color:#4b2e1f}
+.bed[aria-pressed=true] i{background:#0f5fbd;color:#fff}
+.wet{opacity:0;transition:opacity .3s}.bed[aria-pressed=true] .wet{opacity:1}
+.drop{animation:fall 1s linear infinite}.drop:nth-child(2n){animation-delay:-.5s}
+@keyframes fall{from{transform:translateY(-10px)}to{transform:translateY(16px)}}
+.hint{background:var(--soil);color:#fff;text-align:center;padding:0 16px 20px;font-size:15px}.hint p{margin:auto}
+
+.feats{display:grid;grid-template-columns:repeat(3,1fr);gap:30px 40px}.feats p{margin:0;color:var(--soft)}
+.how{background:var(--deep);color:#f0f8f1}.how p{color:#d5e8d9}.how a{color:#b9f0c4}
+.flow{display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:12px 44px;margin:28px 0 36px}
+.flow div{background:#1f6b3c;border-radius:10px;padding:18px;position:relative}
+.flow .mid{grid-row:span 2;background:#fff;color:#12261e;display:flex;flex-direction:column;justify-content:center}.flow .mid p{color:#40564c}
+.flow p{margin:0;font-size:16px}
+.flow div:not(.out)::after{content:"";position:absolute;left:100%;top:50%;width:32px;height:4px;margin:-2px 0 0 6px;background:#8fd6ff}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:28px 56px}
+.cols ul{margin:0;padding-left:20px}.cols li{margin-bottom:10px}
+.works{background:light-dark(#fff1b8,#4a3d12)}
+.run{display:flex;flex-wrap:wrap;gap:20px 40px;align-items:center;justify-content:space-between}
+footer{border-top:1px solid var(--line);color:var(--soft);padding:24px max(5vw,16px);font-size:15px}footer p{margin:auto;max-width:1180px}
+@media(max-width:820px){.top,.cols{grid-template-columns:1fr}.feats{grid-template-columns:1fr 1fr}
+.flow{grid-template-columns:1fr;gap:26px}.flow .mid{grid-row:auto;order:1}.flow .out{order:2}
+.flow div:not(.out)::after{left:50%;top:100%;width:4px;height:16px;margin:5px 0 0 -2px}.flow .in2::after{display:block}}
+@media(max-width:560px){.feats{grid-template-columns:1fr}.beds{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){.drop{animation:none}html{scroll-behavior:auto}.wet{transition:none}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <g id="spray">
+    <path d="M150 150Q105 70 52 128M150 150Q125 52 88 92M150 150Q195 70 248 128M150 150Q175 52 212 92" fill="none" stroke="var(--water)" stroke-width="4" stroke-linecap="round" stroke-dasharray="3 11"/>
+    <g fill="var(--water)"><circle class="drop" cx="58" cy="146" r="4"/><circle class="drop" cx="96" cy="112" r="4"/><circle class="drop" cx="122" cy="98" r="3"/><circle class="drop" cx="180" cy="98" r="3"/><circle class="drop" cx="206" cy="112" r="4"/><circle class="drop" cx="242" cy="146" r="4"/></g>
+  </g>
+  <g id="head"><rect x="146" y="150" width="8" height="52" fill="#3c4a52"/><rect x="140" y="143" width="20" height="12" rx="3" fill="#232c31"/></g>
+  <g id="cabbage"><path d="M0 0C-34 2-46-22-32-40C-22-56 22-56 32-40C46-22 34 2 0 0Z" fill="var(--leaf2)"/><path d="M0-3C-20-4-26-24-14-36C-4-46 18-42 20-28C22-12 14-3 0-3Z" fill="var(--leaf)"/><path d="M0-4V-34M0-18L-11-27M0-14L12-25" stroke="#bfe8b0" stroke-width="2.5" fill="none"/></g>
+  <g id="pot"><path d="M-27-40H27L20 0H-20Z" fill="#d9643a"/><path d="M8-40H27L20 0H6Z" fill="#b34d29"/><rect x="-31" y="-50" width="62" height="13" rx="3" fill="#e67a4f"/><path d="M0-50C-6-80-34-84-38-104C-14-104 0-88 0-66C2-96 16-116 38-116C38-92 18-78 0-50Z" fill="var(--leaf)"/><path d="M0-50C2-74 16-92 38-116C38-92 18-78 0-50Z" fill="var(--leaf2)"/></g>
+</defs></svg>
+
+<header class="band hero">
+  <div class="in top">
+    <h1>Water the garden from an ESP32</h1>
+    <div>
+      <p>An open-source controller for up to four watering zones. It serves its own web page, runs schedules, counts the water used, and speaks MQTT.</p>
+      <div class="acts"><a class="btn" href="demo/index.html">Try the demo</a><a class="btn alt" href="https://github.com/Vinggui/esp-home-irrigation">View the code</a></div>
+    </div>
+  </div>
+  <div class="beds">
+    <button class="bed" aria-pressed="true"><svg viewBox="0 0 300 220" aria-hidden="true">
+      <circle cx="74" cy="62" r="34" fill="var(--sun)"/>
+      <path d="M0 200Q150 176 300 198V220H0Z" fill="var(--leaf2)"/><use href="#head"/><g class="wet"><use href="#spray"/></g>
+      <path d="M0 220V202L8 182L14 202L24 176L32 202L42 184L50 204L62 178L70 204L82 184L90 206L102 180L110 206L122 186L130 206L144 182L152 206L166 186L174 206L188 180L196 206L208 184L216 204L230 178L238 204L250 184L258 203L270 178L278 202L290 182L300 202V220Z" fill="var(--leaf)"/></svg>
+      <span><b>Lawn</b>Gate 1, GPIO 32<br><i>On</i></span></button>
+    <button class="bed" aria-pressed="false"><svg viewBox="0 0 300 220" aria-hidden="true">
+      <path d="M0 198Q150 206 300 198V220H0Z" fill="var(--soil)"/><use href="#head"/><g class="wet"><use href="#spray"/></g>
+      <use href="#cabbage" x="52" y="206"/><use href="#cabbage" x="118" y="212"/><use href="#cabbage" x="186" y="212"/><use href="#cabbage" x="250" y="206"/></svg>
+      <span><b>Vegetables</b>Gate 2, GPIO 33<br><i>Off</i></span></button>
+    <button class="bed" aria-pressed="false"><svg viewBox="0 0 300 220" aria-hidden="true">
+      <path d="M0 198Q150 192 300 200V220H0Z" fill="var(--leaf2)"/>
+      <use href="#pot" x="62" y="210"/><use href="#pot" x="150" y="210"/><use href="#pot" x="238" y="210"/>
+      <path d="M0 148H300M40 148V158M128 148V158M216 148V158" stroke="#232c31" stroke-width="6" fill="none"/>
+      <g class="wet" fill="var(--water)"><circle class="drop" cx="40" cy="168" r="5"/><circle class="drop" cx="128" cy="168" r="5"/><circle class="drop" cx="216" cy="168" r="5"/></g></svg>
+      <span><b>Drip line</b>Gate 3, GPIO 27<br><i>Off</i></span></button>
+    <button class="bed" aria-pressed="true"><svg viewBox="0 0 300 220" aria-hidden="true">
+      <path d="M0 200Q150 190 300 198V220H0Z" fill="var(--leaf2)"/>
+      <path d="M212 204V112" stroke="#7a4a2c" stroke-width="16"/><path d="M212 150L240 118" stroke="#7a4a2c" stroke-width="8"/>
+      <circle cx="212" cy="76" r="54" fill="var(--leaf)"/><circle cx="172" cy="96" r="32" fill="var(--leaf)"/><circle cx="250" cy="96" r="34" fill="var(--leaf2)"/><path d="M212 130A54 54 0 0 0 262 54A70 70 0 0 1 212 130Z" fill="var(--leaf2)"/>
+      <g fill="#e5383b"><circle cx="186" cy="74" r="8"/><circle cx="222" cy="52" r="8"/><circle cx="216" cy="102" r="8"/><circle cx="254" cy="92" r="8"/></g>
+      <g transform="translate(20 66) scale(.66)"><use href="#head"/><g class="wet"><use href="#spray"/></g></g></svg>
+      <span><b>Fruit tree</b>Gate 4, GPIO 14<br><i>On</i></span></button>
+  </div>
+</header>
+<div class="hint"><p>Press a bed to open or close its gate. The demo has the controller's full page.</p></div>
+
+<main>
+<section class="band"><div class="in">
+  <h2>What it does</h2>
+  <div class="feats">
+    <div><h3>Schedules</h3><p>Up to five per zone, by weekday and start time. The page points out schedules that overlap and won't save them.</p></div>
+    <div><h3>Manual runs</h3><p>Start a zone for a set number of minutes. The controller itself ends every run, even if Wi-Fi drops.</p></div>
+    <div><h3>Water and cost</h3><p>Litres, cost and daily average for each zone, worked out from its flow rate. Rates below 1 L/min work too.</p></div>
+    <div><h3>Seasonal adjustment</h3><p>One percentage per season lengthens or shortens every scheduled run.</p></div>
+    <div><h3>Easy to find</h3><p>Open <code>http://irrigation.local/</code> on the same network. There is no app to install and no account.</p></div>
+    <div><h3>Remembers everything</h3><p>Zones, schedules and totals are stored in flash and come back after a power cut.</p></div>
+  </div>
+</div></section>
+
+<section class="band how"><div class="in">
+  <h2>How the software works</h2>
+  <p>Everything runs on the ESP32. Commands from the network wait in a queue, and a single loop handles them one at a time, so two commands can never change a zone at the same moment.</p>
+  <div class="flow">
+    <div class="in2"><h3>Web page</h3><p>React app stored on the ESP32, live over a WebSocket.</p></div>
+    <div class="mid"><h3>Main loop</h3><p>Takes queued commands, checks the clock for due schedules, ends finished runs, and adds up the water used.</p></div>
+    <div class="out"><h3>Gates</h3><p>Four output pins, each switching a relay or valve driver.</p></div>
+    <div class="in2"><h3>MQTT</h3><p>Commands and state, through a broker you choose.</p></div>
+    <div class="out"><h3>Flash memory</h3><p>Saved after each change, and every five minutes while watering.</p></div>
+  </div>
+  <div class="cols">
+    <p>The clock comes from an internet time server (<code>pool.ntp.org</code>), and the time zone from <code>ip-api.com</code>. If Wi-Fi drops, schedules continue. After a restart, they wait until the time is known again.</p>
+    <p>The firmware is C++ on Arduino and PlatformIO. The page is TypeScript, and the demo is that same page with a simulated controller in place of the WebSocket.</p>
+  </div>
+</div></section>
+
+<section class="band works"><div class="in">
+  <h2>Works with Home Assistant and IAut</h2>
+  <div class="cols">
+    <div><h3>Home Assistant</h3><p>Turn on MQTT in the controller's settings, using the same broker as Home Assistant. The controller then appears by itself, with a switch for each zone, water used, time left, run time and flow rate.</p></div>
+    <div><h3>IAut</h3><p><a href="https://github.com/Vinggui/IAut">IAut</a> is a local-first home automation system. Its MQTT driver finds the controller from the same discovery message, turns zones on and off, and can open the controller's own page.</p></div>
+  </div>
+  <p>For anything else, the topics are plain and documented in the <a href="https://github.com/Vinggui/esp-home-irrigation/blob/main/docs/MQTT.md">MQTT reference</a>.</p>
+</div></section>
+
+<section class="band"><div class="in cols">
+  <div><h2>Run it yourself</h2>
+    <p>To host this page and the demo, no controller is needed:</p>
+<pre><code>git clone https://github.com/Vinggui/esp-home-irrigation.git
+cd esp-home-irrigation
+python3 -m http.server 8000 -d docs</code></pre>
+    <p>Then open <code>http://localhost:8000</code>. Opening <code>docs/index.html</code> from disk works as well.</p>
+    <p>To build a real controller, follow the <a href="https://github.com/Vinggui/esp-home-irrigation#readme">setup steps</a>.</p>
+  </div>
+  <div><h2>Know the limits</h2><ul>
+    <li>The page has no login. Anyone on your network can use it, so never expose it to the internet.</li>
+    <li>HTTP and MQTT are not encrypted, and passwords are stored unencrypted on the ESP32.</li>
+    <li>Water use is an estimate from the flow rate you enter. There is no flow meter or rain sensor.</li>
+    <li>The output pins carry 3.3 V signals. Valves need a relay or driver and their own power supply.</li>
+  </ul></div>
+</div></section>
+
+<section class="band how"><div class="in run"><h2 style="margin:0">See the controller's page with sample zones</h2><a class="btn" style="background:#ffd23f;color:#12261e" href="demo/index.html">Try the demo</a></div></section>
+</main>
+<footer><p>Released under the <a href="https://github.com/Vinggui/esp-home-irrigation/blob/main/LICENSE">MIT licence</a>.</p></footer>
+
+<script>
+for (const bed of document.querySelectorAll('.bed')) {
+  bed.addEventListener('click', () => {
+    const on = bed.getAttribute('aria-pressed') !== 'true';
+    bed.setAttribute('aria-pressed', on);
+    bed.querySelector('i').textContent = on ? 'On' : 'Off';
+  });
+}
+</script>
+</body>
+</html>
