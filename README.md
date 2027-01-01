@@ -2,7 +2,7 @@
 
 Firmware that turns an ESP32 into a controller for up to four watering zones. It serves its own web page, runs schedules, counts the water used, and works with [Home Assistant](https://www.home-assistant.io/) and [IAut](https://github.com/Vinggui/IAut) over MQTT.
 
-**Try it without hardware:** clone the repository, open `docs/index.html` and press **Try the demo**. The demo is the controller's real page with a simulated controller. To host it on your network:
+**[Try the demo](https://vinggui.github.io/esp-home-irrigation/demo/)**, or read the [project page](https://vinggui.github.io/esp-home-irrigation/). No hardware is needed: the demo is the controller's real page with a simulated controller. To host both yourself, clone the repository and run:
 
 ```bash
 python3 -m http.server 8000 -d docs
